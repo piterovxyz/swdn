@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { describe, test } from 'vitest';
 import { Collector, getInfo } from './collector.ts';
 
 let dir: string;
 
-before(() => {
+test.beforeAll(() => {
   dir = fs.mkdtempSync(join(tmpdir(), 'collector-test-'));
 });
 
-after(() => {
+test.afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

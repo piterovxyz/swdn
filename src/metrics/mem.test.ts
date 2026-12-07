@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { describe, test } from 'vitest';
 import { parseMemMetrics } from './mem.ts';
 
 const encode = (s: string) => new TextEncoder().encode(s);
