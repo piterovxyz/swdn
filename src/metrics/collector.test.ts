@@ -1,17 +1,16 @@
-import assert from 'node:assert/strict';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, test } from 'vitest';
 import { Collector, getInfo } from './collector.ts';
 
 let dir: string;
 
-test.beforeAll(() => {
+beforeAll(() => {
   dir = fs.mkdtempSync(join(tmpdir(), 'collector-test-'));
 });
 
-test.afterAll(() => {
+afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -25,26 +24,26 @@ describe('Collector.collect', () => {
 
     const collector = new Collector({ stat: statPath, memInfo: memPath });
 
-    assert.deepEqual(await collector.collect(), {
+    expect(await collector.collect()).toEqual({
       cpu: { usage_percent: 0 },
       mem: { total: 16000, available: 8000 },
     });
 
     fs.writeFileSync(statPath, 'cpu  1100 0 0 600 0 0 0 0\n');
 
-    assert.deepEqual(await collector.collect(), {
+    expect(await collector.collect()).toEqual({
       cpu: { usage_percent: 50 },
       mem: { total: 16000, available: 8000 },
     });
   });
 
-  test('throws on missing file', () => {
+  test('throws on missing file', async () => {
     const collector = new Collector({
       stat: join(dir, 'missing'),
       memInfo: join(dir, 'missing2'),
     });
 
-    assert.rejects(async () => await collector.collect());
+    await expect(collector.collect()).rejects.toThrow('ENOENT');
   });
 });
 
@@ -58,9 +57,9 @@ describe('getInfo', () => {
     fs.writeFileSync(shortPath, new Uint8Array(5).fill(0x42));
 
     const large = await getInfo(buf, largePath);
-    assert.equal(large.length, 8192);
+    expect(large.length).toBe(8192);
 
     const short = await getInfo(buf, shortPath);
-    assert.deepEqual(short, new Uint8Array(5).fill(0x42));
+    expect(short).toEqual(new Uint8Array(5).fill(0x42));
   });
 });

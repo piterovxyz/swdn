@@ -1,7 +1,6 @@
-import { once } from 'node:events';
-import { type AddressInfo, createServer as createTcpServer, Server as NetServer } from 'node:net';
-import type { ServerType } from '@hono/node-server';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { type AddressInfo, createServer as createTcpServer } from 'node:net';
+import type { Server } from 'bun';
 import type { SystemMetrics } from './metrics/collector.ts';
 import { broadcast, parsePort, shutdownServer, startServer } from './server.ts';
 
@@ -13,7 +12,8 @@ interface Client {
 const DEFAULT_PORT = 6701;
 const SSE_PATH = '/sse';
 
-const servers: ServerType[] = [];
+const servers: Server<unknown>[] = [];
+const clients: Client[] = [];
 
 const metrics = (usage: number): SystemMetrics => ({
   cpu: { usage_percent: usage },
@@ -24,19 +24,16 @@ const sseEvent = (message: SystemMetrics) => `data: ${JSON.stringify(message)}\n
 
 const countEvents = (text: string) => text.split('\n\n').length - 1;
 
-async function listen(): Promise<ServerType> {
-  const port = await getFreePort();
-  const server = startServer(String(port));
+const stripComments = (text: string) => text.replace(/^:[^\n]*\n\n/gm, '');
+
+async function listen(): Promise<Server<unknown>> {
+  const server = startServer(await getFreePort());
   servers.push(server);
-  if (!server.listening) {
-    await once(server, 'listening');
-  }
   return server;
 }
 
-const portOf = (server: ServerType) => (server.address() as AddressInfo).port;
-
-const urlOf = (server: ServerType, path = SSE_PATH) => `http://127.0.0.1:${portOf(server)}${path}`;
+const urlOf = (server: Server<unknown>, path = SSE_PATH) =>
+  `http://127.0.0.1:${server.port}${path}`;
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -49,10 +46,12 @@ function getFreePort(): Promise<number> {
   });
 }
 
-async function subscribe(server: ServerType, path = SSE_PATH): Promise<Client> {
+async function subscribe(server: Server<unknown>, path = SSE_PATH): Promise<Client> {
   const controller = new AbortController();
   const response = await fetch(urlOf(server, path), { signal: controller.signal });
-  return { response, abort: () => controller.abort() };
+  const client = { response, abort: () => controller.abort() };
+  clients.push(client);
+  return client;
 }
 
 function readerOf(client: Client) {
@@ -67,39 +66,34 @@ async function readEvents(
   count: number,
 ): Promise<string> {
   const decoder = new TextDecoder();
-  let text = '';
-  while (countEvents(text) < count) {
+  let raw = '';
+  while (countEvents(stripComments(raw)) < count) {
     const { value, done } = await reader.read();
     if (done) {
       break;
     }
-    text += decoder.decode(value, { stream: true });
+    raw += decoder.decode(value, { stream: true });
   }
-  return text;
+  return stripComments(raw);
 }
 
 function mockExit(): Promise<string | number | null | undefined> {
   return new Promise((resolve) => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
+    spyOn(process, 'exit').mockImplementation((code) => {
       resolve(code);
       return undefined as never;
     });
   });
 }
 
-async function stop(server: ServerType) {
-  const exited = mockExit();
-  shutdownServer(server);
-  await exited;
-}
-
 afterEach(async () => {
-  for (const server of servers.splice(0)) {
-    if (server.listening) {
-      await stop(server);
-    }
+  for (const client of clients.splice(0)) {
+    client.abort();
   }
-  vi.restoreAllMocks();
+  for (const server of servers.splice(0)) {
+    await server.stop(true);
+  }
+  mock.restore();
 });
 
 describe('broadcast', () => {
@@ -131,12 +125,12 @@ describe('broadcast', () => {
 
   test('broadcasts the same message to all connected clients', async () => {
     const server = await listen();
-    const clients = [await subscribe(server), await subscribe(server), await subscribe(server)];
+    const subscribed = [await subscribe(server), await subscribe(server), await subscribe(server)];
     const message = metrics(10);
 
     await broadcast(message);
 
-    for (const client of clients) {
+    for (const client of subscribed) {
       expect(await readEvents(readerOf(client), 1)).toBe(sseEvent(message));
     }
   });
@@ -160,20 +154,18 @@ describe('broadcast', () => {
 
   test('does not reject when all clients have disconnected', async () => {
     const server = await listen();
-    const clients = [await subscribe(server), await subscribe(server)];
+    const subscribed = [await subscribe(server), await subscribe(server)];
 
-    for (const client of clients) {
+    for (const client of subscribed) {
       client.abort();
     }
 
     await expect(broadcast(metrics(1))).resolves.toBeUndefined();
   });
 
-  test('under a message flood, no messages are lost and they arrive in order', {
-    timeout: 30_000,
-  }, async () => {
+  test('under a message flood, no messages are lost and they arrive in order', async () => {
     const server = await listen();
-    const clients = [await subscribe(server), await subscribe(server)];
+    const subscribed = [await subscribe(server), await subscribe(server)];
     const total = 1_000;
 
     for (let i = 0; i < total; i++) {
@@ -181,10 +173,10 @@ describe('broadcast', () => {
     }
 
     const expected = Array.from({ length: total }, (_, i) => sseEvent(metrics(i))).join('');
-    for (const client of clients) {
+    for (const client of subscribed) {
       expect(await readEvents(readerOf(client), total)).toBe(expected);
     }
-  });
+  }, 30_000);
 });
 
 describe('startServer', () => {
@@ -218,31 +210,15 @@ describe('startServer', () => {
 
   test('uses the passed port', async () => {
     const port = await getFreePort();
-    const server = startServer(String(port));
+    const server = startServer(port);
     servers.push(server);
-    await once(server, 'listening');
 
-    expect(portOf(server)).toBe(port);
+    expect(server.port).toBe(port);
   });
-
-  test.each([undefined, 'abc', '-1', '65536', '3.14', ''])(
-    'falls back to the default port on port=%j',
-    (value) => {
-      const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementation(function (
-        this: NetServer,
-      ) {
-        return this;
-      });
-
-      expect(() => startServer(value)).not.toThrow();
-      expect(listen).toHaveBeenCalledOnce();
-      expect(listen.mock.calls[0]?.[0]).toBe(DEFAULT_PORT);
-    },
-  );
 });
 
 describe('shutdownServer', () => {
-  test('closes open SSE streams and exits with code 0', async () => {
+  test('closes open SSE streams, stops the server and exits with code 0', async () => {
     const server = await listen();
     const client = await subscribe(server);
     const exited = mockExit();
@@ -250,9 +226,8 @@ describe('shutdownServer', () => {
     shutdownServer(server);
 
     expect(await exited).toBe(0);
-    expect(server.listening).toBe(false);
-    const { done } = await readerOf(client).read();
-    expect(done).toBe(true);
+    expect(stripComments(await client.response.text())).toBe('');
+    await expect(fetch(urlOf(server))).rejects.toThrow();
   });
 
   test('exits even when there are no clients', async () => {

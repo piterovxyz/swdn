@@ -1,4 +1,4 @@
-import { type ServerType, serve } from '@hono/node-server';
+import type { Server } from 'bun';
 import { Hono } from 'hono';
 import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
 import type { SystemMetrics } from './metrics/collector.ts';
@@ -7,12 +7,14 @@ const clients = new Set<SSEStreamingApi>();
 
 const DEFAULT_PORT = 6701;
 
-export function startServer(port?: string): ServerType {
+export function startServer(port: number): Server<unknown> {
   const app = new Hono();
 
   app.get('/sse', (ctx) =>
     streamSSE(ctx, async (stream) => {
+      await stream.writeln(': connected\n');
       clients.add(stream);
+
       await new Promise<void>((resolve) => {
         stream.onAbort(() => {
           clients.delete(stream);
@@ -27,13 +29,13 @@ export function startServer(port?: string): ServerType {
     return ctx.text('Not found');
   });
 
-  return serve({
+  return Bun.serve({
     fetch: app.fetch,
-    port: parsePort(port),
+    port: port,
   });
 }
 
-export async function shutdownServer(server: ServerType) {
+export async function shutdownServer(server: Server<unknown>) {
   const timer = setTimeout(() => {
     console.error('shutdown timeout');
     process.exit(1);
@@ -44,7 +46,9 @@ export async function shutdownServer(server: ServerType) {
     await cl.close();
   }
 
-  server.close(() => process.exit(0));
+  await server.stop();
+  clearTimeout(timer);
+  process.exit(0);
 }
 
 export async function broadcast(message: SystemMetrics) {
