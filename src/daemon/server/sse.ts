@@ -1,7 +1,7 @@
 import type { Server } from 'bun';
 import { Hono } from 'hono';
 import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
-import type { SystemMetrics } from './metrics/collector.ts';
+import type { SystemMetrics } from '../../shared/metrics';
 
 const clients = new Set<SSEStreamingApi>();
 
@@ -66,6 +66,7 @@ export function parsePort(value: string | undefined): number {
 
   const port = Number(value);
   if (port <= 1024 || port > 65535) {
+    console.log(`invalid port. fallback to default: ${DEFAULT_PORT}`);
     return DEFAULT_PORT;
   }
 

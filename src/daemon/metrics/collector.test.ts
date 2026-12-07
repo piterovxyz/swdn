@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Collector, getInfo } from './collector.ts';
+import { Collector, getInfo } from './collector';
 
 let dir: string;
 

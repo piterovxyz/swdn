@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { type AddressInfo, createServer as createTcpServer } from 'node:net';
 import type { Server } from 'bun';
-import type { SystemMetrics } from './metrics/collector.ts';
-import { broadcast, parsePort, shutdownServer, startServer } from './server.ts';
+import type { SystemMetrics } from '../../shared/metrics';
+import { broadcast, parsePort, shutdownServer, startServer } from './sse';
 
 interface Client {
   response: Response;

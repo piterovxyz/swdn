@@ -1,30 +1,31 @@
-import { setInterval as every } from 'node:timers/promises';
-import { Collector } from './src/metrics/collector.ts';
-import { broadcast, parsePort, shutdownServer, startServer } from './src/server.ts';
+import { parseArgs } from 'node:util';
+import { runDaemon } from './src/daemon/run';
 
 if (process.platform !== 'linux') {
-  console.error('this daemon can only be run on linux');
+  console.error('this app can only be run on linux (mac will be soon!)');
   process.exit(1);
 }
 
-try {
-  const port = parsePort(process.env.PORT);
-  const server = startServer(port);
-  console.log(`Server started on port ${port}`);
+const cliOptions = {
+  daemon: { type: 'boolean' },
+  port: { type: 'string' },
+} as const;
 
-  process.on('SIGINT', () => shutdownServer(server));
-  process.on('SIGTERM', () => shutdownServer(server));
-} catch (error) {
-  console.error('error starting server: ', error);
-  process.exit(1);
-}
-
-const collector = new Collector();
-
-for await (const _ of every(500)) {
+const values = (() => {
   try {
-    broadcast(await collector.collect());
-  } catch (error) {
-    console.error('error collecting metrics: ', error);
+    return parseArgs({ options: cliOptions }).values;
+  } catch (e) {
+    if (e instanceof TypeError) {
+      console.log(e.message);
+      process.exit(1);
+    }
+    throw e;
   }
+})();
+
+if (values.daemon) {
+  await runDaemon(values.port);
+} else {
+  console.log('tui will be soon');
+  process.exit(1);
 }

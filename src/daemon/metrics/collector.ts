@@ -1,13 +1,8 @@
 import * as fs from 'node:fs/promises';
-import type { CpuMetrics, CpuTicks } from './cpu.ts';
-import { cpuUsagePercent, parseCpuTick } from './cpu.ts';
-import type { MemMetrics } from './mem.ts';
-import { parseMemMetrics } from './mem.ts';
-
-export interface SystemMetrics {
-  cpu: CpuMetrics;
-  mem: MemMetrics;
-}
+import type { SystemMetrics } from '../../shared/metrics';
+import type { CpuTicks } from './cpu';
+import { cpuUsagePercent, parseCpuTick } from './cpu';
+import { parseMemMetrics } from './mem';
 
 export interface CollectorPaths {
   stat: string;

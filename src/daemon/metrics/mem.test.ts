@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseMemMetrics } from './mem.ts';
+import { parseMemMetrics } from './mem';
 
 const encode = (s: string) => new TextEncoder().encode(s);
 

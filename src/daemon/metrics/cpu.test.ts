@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { cpuUsagePercent, parseCpuTick } from './cpu.ts';
+import { cpuUsagePercent, parseCpuTick } from './cpu';
 
 const encode = (s: string) => new TextEncoder().encode(s);
 
