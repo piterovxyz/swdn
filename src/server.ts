@@ -33,10 +33,17 @@ export function startServer(port?: string): ServerType {
   });
 }
 
-export function shutdownServer(server: ServerType) {
+export async function shutdownServer(server: ServerType) {
+  const timer = setTimeout(() => {
+    console.error('shutdown timeout');
+    process.exit(1);
+  }, 5000);
+  timer.unref();
+
   for (const cl of clients) {
-    cl.close();
+    await cl.close();
   }
+
   server.close(() => process.exit(0));
 }
 

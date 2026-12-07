@@ -22,7 +22,7 @@
 	"type": "module",
 	"main": "index.js",
 	"scripts": {
-		"test": "test"
+		"test": "npx vitest run"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.10",
