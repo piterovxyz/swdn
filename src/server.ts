@@ -1,19 +1,51 @@
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import { type ServerType, serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
 import type { SystemMetrics } from './metrics/collector.ts';
 
-const clients = new Set<ServerResponse>();
+const clients = new Set<SSEStreamingApi>();
 
 const DEFAULT_PORT = 6701;
 
-export function broadcast(message: SystemMetrics) {
-  const payload = `data: ${JSON.stringify(message)}\n\n`;
-  for (const res of clients) {
-    res.write(payload);
-  }
+export function startServer(port?: string): ServerType {
+  const app = new Hono();
+
+  app.get('/sse', (ctx) =>
+    streamSSE(ctx, async (stream) => {
+      clients.add(stream);
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          clients.delete(stream);
+          resolve();
+        });
+      });
+    }),
+  );
+
+  app.notFound((ctx) => {
+    ctx.status(404);
+    return ctx.text('Not found');
+  });
+
+  return serve({
+    fetch: app.fetch,
+    port: parsePort(port),
+  });
 }
 
-export function connectedClients(): number {
-  return clients.size;
+export function shutdownServer(server: ServerType) {
+  for (const cl of clients) {
+    cl.close();
+  }
+  server.close(() => process.exit(0));
+}
+
+export async function broadcast(message: SystemMetrics) {
+  for (const res of clients) {
+    await res.writeSSE({
+      data: JSON.stringify(message),
+    });
+  }
 }
 
 export function parsePort(value: string | undefined): number {
@@ -27,32 +59,4 @@ export function parsePort(value: string | undefined): number {
   }
 
   return port;
-}
-
-export function startServer(port?: number): Promise<Server> {
-  const listenPort = port ?? parsePort(process.env.PORT);
-
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-
-    if (url.pathname !== '/') {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('not found');
-      return;
-    }
-
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    });
-
-    res.flushHeaders();
-    clients.add(res);
-    res.on('close', () => clients.delete(res));
-  });
-
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(listenPort, () => resolve(server));
-  });
 }

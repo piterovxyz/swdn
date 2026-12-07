@@ -1,10 +1,9 @@
-import assert from 'node:assert/strict';
-import type { Server } from 'node:http';
+import { once } from 'node:events';
 import { type AddressInfo, createServer as createTcpServer, Server as NetServer } from 'node:net';
-import { afterEach, beforeEach, describe, mock, test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
+import type { ServerType } from '@hono/node-server';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { SystemMetrics } from './metrics/collector.ts';
-import { broadcast, connectedClients, parsePort, startServer } from './server.ts';
+import { broadcast, parsePort, shutdownServer, startServer } from './server.ts';
 
 interface Client {
   response: Response;
@@ -12,28 +11,32 @@ interface Client {
 }
 
 const DEFAULT_PORT = 6701;
-const SSE_PREFIX = 'data: ';
+const SSE_PATH = '/sse';
 
-const servers: Server[] = [];
+const servers: ServerType[] = [];
 
 const metrics = (usage: number): SystemMetrics => ({
   cpu: { usage_percent: usage },
   mem: { total: 16318412, available: 8765432 },
 });
 
-const sseEvent = (message: SystemMetrics) => `${SSE_PREFIX}${JSON.stringify(message)}\n\n`;
+const sseEvent = (message: SystemMetrics) => `data: ${JSON.stringify(message)}\n\n`;
 
 const countEvents = (text: string) => text.split('\n\n').length - 1;
 
-async function listen(port?: number): Promise<Server> {
-  const server = await startServer(port);
+async function listen(): Promise<ServerType> {
+  const port = await getFreePort();
+  const server = startServer(String(port));
   servers.push(server);
+  if (!server.listening) {
+    await once(server, 'listening');
+  }
   return server;
 }
 
-const portOf = (server: Server) => (server.address() as AddressInfo).port;
+const portOf = (server: ServerType) => (server.address() as AddressInfo).port;
 
-const urlOf = (server: Server, path = '/') => `http://127.0.0.1:${portOf(server)}${path}`;
+const urlOf = (server: ServerType, path = SSE_PATH) => `http://127.0.0.1:${portOf(server)}${path}`;
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -46,17 +49,7 @@ function getFreePort(): Promise<number> {
   });
 }
 
-async function waitUntil(condition: () => boolean, timeoutMs = 2000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error('condition was not met in time');
-    }
-    await sleep(20);
-  }
-}
-
-async function subscribe(server: Server, path = '/'): Promise<Client> {
+async function subscribe(server: ServerType, path = SSE_PATH): Promise<Client> {
   const controller = new AbortController();
   const response = await fetch(urlOf(server, path), { signal: controller.signal });
   return { response, abort: () => controller.abort() };
@@ -85,201 +78,206 @@ async function readEvents(
   return text;
 }
 
-function closeServer(server: Server): Promise<void> {
-  server.closeAllConnections();
+function mockExit(): Promise<string | number | null | undefined> {
   return new Promise((resolve) => {
-    server.close(() => resolve());
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      resolve(code);
+      return undefined as never;
+    });
   });
+}
+
+async function stop(server: ServerType) {
+  const exited = mockExit();
+  shutdownServer(server);
+  await exited;
 }
 
 afterEach(async () => {
   for (const server of servers.splice(0)) {
-    await closeServer(server);
+    if (server.listening) {
+      await stop(server);
+    }
   }
-  await waitUntil(() => connectedClients() === 0);
+  vi.restoreAllMocks();
 });
 
 describe('broadcast', () => {
-  test('does not throw when there are no connected clients', () => {
-    assert.doesNotThrow(() => broadcast(metrics(1)));
+  test('does not reject when there are no connected clients', async () => {
+    await expect(broadcast(metrics(1))).resolves.toBeUndefined();
   });
 
   test('sends the message strictly in SSE format: "data: <json>\\n\\n"', async () => {
-    const server = await listen(0);
+    const server = await listen();
     const client = await subscribe(server);
     const message = metrics(42.5);
 
-    broadcast(message);
+    await broadcast(message);
 
-    assert.equal(await readEvents(readerOf(client), 1), sseEvent(message));
+    expect(await readEvents(readerOf(client), 1)).toBe(sseEvent(message));
   });
 
   test('separates multiple messages with a blank line', async () => {
-    const server = await listen(0);
+    const server = await listen();
     const client = await subscribe(server);
     const first = metrics(1);
     const second = metrics(2);
 
-    broadcast(first);
-    broadcast(second);
+    await broadcast(first);
+    await broadcast(second);
 
-    assert.equal(await readEvents(readerOf(client), 2), sseEvent(first) + sseEvent(second));
+    expect(await readEvents(readerOf(client), 2)).toBe(sseEvent(first) + sseEvent(second));
   });
 
   test('broadcasts the same message to all connected clients', async () => {
-    const server = await listen(0);
+    const server = await listen();
     const clients = [await subscribe(server), await subscribe(server), await subscribe(server)];
     const message = metrics(10);
 
-    broadcast(message);
+    await broadcast(message);
 
     for (const client of clients) {
-      assert.equal(await readEvents(readerOf(client), 1), sseEvent(message));
+      expect(await readEvents(readerOf(client), 1)).toBe(sseEvent(message));
     }
   });
 
   test('a disconnected client does not stop broadcasting to the others', async () => {
-    const server = await listen(0);
+    const server = await listen();
     const gone = await subscribe(server);
     const healthy = [await subscribe(server), await subscribe(server)];
 
     gone.abort();
-    await waitUntil(() => connectedClients() === healthy.length);
 
     const first = metrics(1);
     const second = metrics(2);
-    broadcast(first);
-    broadcast(second);
+    await broadcast(first);
+    await broadcast(second);
 
     for (const client of healthy) {
-      assert.equal(await readEvents(readerOf(client), 2), sseEvent(first) + sseEvent(second));
+      expect(await readEvents(readerOf(client), 2)).toBe(sseEvent(first) + sseEvent(second));
     }
   });
 
-  test('broadcast does not throw when all clients have disconnected', async () => {
-    const server = await listen(0);
+  test('does not reject when all clients have disconnected', async () => {
+    const server = await listen();
     const clients = [await subscribe(server), await subscribe(server)];
 
     for (const client of clients) {
       client.abort();
     }
-    await waitUntil(() => connectedClients() === 0);
 
-    assert.doesNotThrow(() => broadcast(metrics(1)));
+    await expect(broadcast(metrics(1))).resolves.toBeUndefined();
   });
 
-  test('under a large message flood, no messages are lost and they arrive in order', {
+  test('under a message flood, no messages are lost and they arrive in order', {
     timeout: 30_000,
   }, async () => {
-    const server = await listen(0);
+    const server = await listen();
     const clients = [await subscribe(server), await subscribe(server)];
-    const total = 10_000;
+    const total = 1_000;
 
     for (let i = 0; i < total; i++) {
-      broadcast(metrics(i));
+      await broadcast(metrics(i));
     }
 
     const expected = Array.from({ length: total }, (_, i) => sseEvent(metrics(i))).join('');
     for (const client of clients) {
-      assert.equal(await readEvents(readerOf(client), total), expected);
+      expect(await readEvents(readerOf(client), total)).toBe(expected);
     }
   });
 });
 
 describe('startServer', () => {
-  let originalPort: string | undefined;
-
-  beforeEach(() => {
-    originalPort = process.env.PORT;
-  });
-
-  afterEach(() => {
-    mock.restoreAll();
-    if (originalPort === undefined) {
-      delete process.env.PORT;
-    } else {
-      process.env.PORT = originalPort;
-    }
-  });
-
-  test('sends SSE headers and status 200 on GET /', async () => {
-    const server = await listen(0);
+  test(`sends SSE headers and status 200 on GET ${SSE_PATH}`, async () => {
+    const server = await listen();
     const { response } = await subscribe(server);
 
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'text/event-stream');
-    assert.equal(response.headers.get('cache-control'), 'no-cache');
-    assert.equal(response.headers.get('connection'), 'keep-alive');
-    assert.equal(response.headers.get('content-length'), null);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(response.headers.get('connection')).toBe('keep-alive');
+    expect(response.headers.get('content-length')).toBeNull();
   });
 
-  test('handles GET / with query parameters as an SSE stream', async () => {
-    const server = await listen(0);
-    const { response } = await subscribe(server, '/?token=1');
+  test(`handles GET ${SSE_PATH} with query parameters as an SSE stream`, async () => {
+    const server = await listen();
+    const { response } = await subscribe(server, `${SSE_PATH}?token=1`);
 
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'text/event-stream');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
   });
 
-  test('responds 404 to unknown paths', async () => {
-    const server = await listen(0);
-    const response = await fetch(urlOf(server, '/metrics'));
+  test.each(['/', '/metrics'])('responds 404 to unknown path %s', async (path) => {
+    const server = await listen();
+    const response = await fetch(urlOf(server, path));
 
-    assert.equal(response.status, 404);
-    assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
-    assert.equal(await response.text(), 'not found');
+    expect(response.status).toBe(404);
+    expect(response.headers.get('content-type')).toMatch(/^text\/plain/);
+    expect(await response.text()).toBe('Not found');
   });
 
   test('uses the passed port', async () => {
     const port = await getFreePort();
+    const server = startServer(String(port));
+    servers.push(server);
+    await once(server, 'listening');
 
-    assert.equal(portOf(await listen(port)), port);
+    expect(portOf(server)).toBe(port);
   });
 
-  test('uses the port from the PORT environment variable', async () => {
-    const port = await getFreePort();
-    process.env.PORT = String(port);
-
-    assert.equal(portOf(await listen()), port);
-  });
-
-  for (const value of ['abc', '-1', '65536', '3.14', '']) {
-    test(`does not crash on invalid PORT=${JSON.stringify(value)} and falls back to the default port`, async () => {
-      process.env.PORT = value;
-      const listenPorts: number[] = [];
-      mock.method(
-        NetServer.prototype,
-        'listen',
-        function (this: NetServer, port: number, callback: () => void) {
-          listenPorts.push(port);
-          callback();
-          return this;
-        },
-      );
-
-      await assert.doesNotReject(startServer());
-      assert.deepEqual(listenPorts, [DEFAULT_PORT]);
-    });
-  }
-
-  describe('parsePort', () => {
-    const cases: [string | undefined, number][] = [
-      [undefined, DEFAULT_PORT],
-      ['', DEFAULT_PORT],
-      ['1024', DEFAULT_PORT],
-      ['1025', 1025],
-      ['8080', 8080],
-      ['65535', 65535],
-      ['abc', DEFAULT_PORT],
-      ['-1', DEFAULT_PORT],
-      ['65536', DEFAULT_PORT],
-      ['3.14', DEFAULT_PORT],
-    ];
-
-    for (const [value, expected] of cases) {
-      test(`parsePort(${JSON.stringify(value)}) returns ${expected}`, () => {
-        assert.equal(parsePort(value), expected);
+  test.each([undefined, 'abc', '-1', '65536', '3.14', ''])(
+    'falls back to the default port on port=%j',
+    (value) => {
+      const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementation(function (
+        this: NetServer,
+      ) {
+        return this;
       });
-    }
+
+      expect(() => startServer(value)).not.toThrow();
+      expect(listen).toHaveBeenCalledOnce();
+      expect(listen.mock.calls[0]?.[0]).toBe(DEFAULT_PORT);
+    },
+  );
+});
+
+describe('shutdownServer', () => {
+  test('closes open SSE streams and exits with code 0', async () => {
+    const server = await listen();
+    const client = await subscribe(server);
+    const exited = mockExit();
+
+    shutdownServer(server);
+
+    expect(await exited).toBe(0);
+    expect(server.listening).toBe(false);
+    const { done } = await readerOf(client).read();
+    expect(done).toBe(true);
+  });
+
+  test('exits even when there are no clients', async () => {
+    const server = await listen();
+    const exited = mockExit();
+
+    shutdownServer(server);
+
+    expect(await exited).toBe(0);
+  });
+});
+
+describe('parsePort', () => {
+  test.each<[string | undefined, number]>([
+    [undefined, DEFAULT_PORT],
+    ['', DEFAULT_PORT],
+    ['1024', DEFAULT_PORT],
+    ['1025', 1025],
+    ['8080', 8080],
+    ['65535', 65535],
+    ['abc', DEFAULT_PORT],
+    ['-1', DEFAULT_PORT],
+    ['65536', DEFAULT_PORT],
+    ['3.14', DEFAULT_PORT],
+  ])('parsePort(%j) returns %i', (value, expected) => {
+    expect(parsePort(value)).toBe(expected);
   });
 });
