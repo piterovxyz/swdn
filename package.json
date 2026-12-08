@@ -23,6 +23,7 @@
   "main": "index.ts",
   "scripts": {
     "dev": "bun --watch index.ts",
+    "dev:remote": "scripts/dev-remote.sh",
     "test": "bun test"
   },
   "devDependencies": {
